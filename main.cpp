@@ -64,13 +64,13 @@ Environment:
 #include "Logger.h"
 
 // Built-in defaults for the protocol settings. VID and PID have none: 0 matches any device.
-#define USAGEPAGE                       0xFF43
-#define USAGECOLLECTION                 0x20
-#define VERSION_FEATURE_USAGE           0x42
-#define CONTENT_OUTPUT_USAGE            0x31
-#define CONTENT_RESPONSE_INPUT_USAGE    0x26
-#define OFFER_OUTPUT_USAGE              0x1E
-#define OFFER_RESPONSE_INPUT_USAGE      0x1A
+#define USAGEPAGE                       0xFF07
+#define USAGECOLLECTION                 0x31
+#define VERSION_FEATURE_USAGE           0x62
+#define CONTENT_OUTPUT_USAGE            0x61
+#define CONTENT_RESPONSE_INPUT_USAGE    0x66
+#define OFFER_OUTPUT_USAGE              0x8E
+#define OFFER_RESPONSE_INPUT_USAGE      0x8A
 
 struct CommandLineOptions
 {
@@ -106,6 +106,8 @@ struct CommandLineOptions
 
     // --wait-for-device, -w <Seconds>: how long to wait for a device to appear
     UINT32 WaitSeconds = 0;
+
+    UINT32 BlockDelayMs = 0;
 
     // --stop-at <Percentage>
     std::optional<UINT32> StopAtPercent;
@@ -321,6 +323,8 @@ Return Value:
         "        Ask the device to reset right after the update completes\n"
         "    -t, --token <Token>\n"
         "        Override the offer token (0-255, decimal or 0x hex, built-in default 0x55)\n"
+        "    --block-delay <Milliseconds>\n"
+        "        Wait between acknowledged CFU content blocks (decimal milliseconds, default 0)\n"
         "    --stop-at <Percentage>\n"
         "        Interrupt the update at or above this percentage (0-100)\n"
         "    --vid <Vid>\n"
@@ -335,8 +339,6 @@ Return Value:
         "    -w, --wait-for-device <Seconds>\n"
         "        Wait up to this many seconds for a device; stops as soon as one is found\n"
         "        (decimal, default 0: do not wait)\n"
-        "\n"
-        "An example protocol settings file is in the base dir (logicfu.ini)\n"
         "\n");
 }
 
@@ -385,11 +387,11 @@ ParseVersionText(
 
 // Parses an unsigned 8-bit number, decimal or 0x-prefixed hex.
 static BOOL
-ParseToken(
+ParseDecimalOrHexByte(
     _In_z_ const wchar_t* Text,
-    _Out_ UINT8& Token)
+    _Out_ UINT8& Value)
 {
-    Token = 0;
+    Value = 0;
 
     int base = 10;
     if (Text[0] == L'0' && (Text[1] == L'x' || Text[1] == L'X'))
@@ -412,7 +414,7 @@ ParseToken(
         return FALSE;
     }
 
-    Token = static_cast<UINT8>(value);
+    Value = static_cast<UINT8>(value);
     return TRUE;
 }
 
@@ -570,7 +572,7 @@ Return Value:
         else if (StringUtil::comparewsi(argv[i], L"--token") || StringUtil::comparewsi(argv[i], L"-t"))
         {
             UINT8 token = 0;
-            if (i + 1 >= argc || !ParseToken(argv[i + 1], token))
+            if (i + 1 >= argc || !ParseDecimalOrHexByte(argv[i + 1], token))
             {
                 fwprintf(stderr, L"Option \"%s\" requires a number from 0 to 255 (decimal or 0x hex)\n", argv[i]);
                 return FALSE;
@@ -613,6 +615,16 @@ Return Value:
             if (i + 1 >= argc || !ParseUnsignedDecimal(argv[i + 1], options.WaitSeconds))
             {
                 fwprintf(stderr, L"Option \"%s\" requires a number of seconds (decimal)\n", argv[i]);
+                return FALSE;
+            }
+            i++;
+        }
+        else if (StringUtil::comparewsi(argv[i], L"--block-delay"))
+        {
+            if (i + 1 >= argc || !ParseUnsignedDecimal(argv[i + 1], options.BlockDelayMs) ||
+                options.BlockDelayMs == INFINITE)
+            {
+                fwprintf(stderr, L"Option \"%s\" requires decimal milliseconds from 0 to 4294967294\n", argv[i]);
                 return FALSE;
             }
             i++;
@@ -791,6 +803,11 @@ Return Value:
                 {"stopAt", *options.StopAtPercent}
             });
             TerminateProcess(GetCurrentProcess(), ERROR_CANCELLED);
+        }
+
+        if (options.BlockDelayMs != 0 && bytesSent > 0 && bytesSent < totalBytes)
+        {
+            Sleep(options.BlockDelayMs);
         }
     };
 
@@ -1046,6 +1063,14 @@ Return Value:
             }
             else
             {
+                if constexpr (std::is_same_v<decltype(target), UINT8*>)
+                {
+                    if (target == &ProtocolSettings.OfferToken || target == &ProtocolSettings.OfferComponentId)
+                    {
+                        expected = "expected 0-255 in decimal or 0x-prefixed hexadecimal";
+                        return ParseDecimalOrHexByte(wideText.c_str(), *target);
+                    }
+                }
                 if constexpr (std::is_same_v<decltype(target), bool*>)
                 {
                     expected = "expected 0 or 1 in decimal or 0x-prefixed hexadecimal";
